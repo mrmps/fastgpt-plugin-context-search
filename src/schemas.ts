@@ -6,7 +6,8 @@ import type {
 import z from 'zod';
 
 export const inputSchema = z.object({
-  query: z.string().trim().min(1).max(500).meta({
+  query: z.string().trim().min(1).refine((value) => Array.from(value).length <= 500).meta({
+    maxLength: 500,
     title: 'Query',
     description: 'Search query, up to 500 characters. Search operators are passed through.',
     'x-i18n': {
