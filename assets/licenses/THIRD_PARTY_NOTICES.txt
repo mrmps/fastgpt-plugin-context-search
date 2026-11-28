@@ -1,0 +1,7 @@
+Context.dev Search for FastGPT
+
+This plugin derives from c121914yu/fastgpt-plugin-deepseek-search under Apache-2.0. The complete plugin license is included in LICENSE.
+
+The generated entry bundles zod 4.4.3, copyright (c) 2025 Colin McDonnell, licensed under MIT. Its complete license is included in ZOD-LICENSE.
+
+@fastgpt-plugin/sdk-factory 1.1.0 is a host-provided external dependency, not bundled into this plugin package. Its published package metadata declares MIT.

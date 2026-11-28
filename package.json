@@ -1,13 +1,13 @@
 {
-  "name": "fastgpt-plugin-deepseek-search",
-  "version": "0.1.1",
-  "description": "Search the web with the official DeepSeek Search API",
+  "name": "fastgpt-plugin-context-search",
+  "version": "0.1.0",
+  "description": "Search web sources with Context.dev Highlights",
   "type": "module",
   "main": "dist/index.js",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/c121914yu/fastgpt-plugin-deepseek-search.git"
+    "url": "https://github.com/mrmps/fastgpt-plugin-context-search.git"
   },
   "engines": {
     "node": ">=22.18.0"
@@ -17,7 +17,7 @@
     "build": "fastgpt-plugin build --minify",
     "build:dev": "fastgpt-plugin build",
     "check": "fastgpt-plugin check --entry . --output ./dist",
-    "pack": "fastgpt-plugin pack --name deepSeekSearch",
+    "pack": "fastgpt-plugin pack --name contextSearch",
     "debug": "fastgpt-plugin debug .",
     "test": "vitest run",
     "type-check": "tsc --noEmit"

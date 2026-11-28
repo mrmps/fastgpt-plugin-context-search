@@ -3,22 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import plugin from './index';
 
 const fetchMock = vi.fn<typeof fetch>();
-const apiKey = 'test-key';
-
-const result = {
-  title: 'DeepSeek API',
-  url: 'https://api-docs.deepseek.com/guides/search/',
-  snippet: 'Search and fetch APIs.',
-  summary: 'DeepSeek provides web search results for agents and RAG applications.',
-  content: '',
-  rerank_score: 2.4,
-  authority: 3,
-  site_name: 'DeepSeek',
-  site_icon: 'https://api-docs.deepseek.com/img/favicon.svg',
-  date: '2026-10-16T00:00:00+00:00'
+const apiKey = "test-'key-\\backslash";
+const hit = {
+  title: 'PostgreSQL CREATE INDEX',
+  url: 'https://www.postgresql.org/docs/current/sql-createindex.html',
+  description: 'Search description',
+  highlights: { code: 'SUCCESS', highlights: ['  Relevant passage  ', '', 'Second passage'] }
 };
 
-function run(input: unknown, secrets: unknown = { apiKey }) {
+function run(input: unknown = { query: 'PostgreSQL CREATE INDEX' }, secrets: unknown = { apiKey }) {
   return plugin.getToolHandler().handler(input, {
     secrets,
     systemVar: {},
@@ -27,8 +20,14 @@ function run(input: unknown, secrets: unknown = { apiKey }) {
   });
 }
 
-function requestBody() {
-  return JSON.parse(fetchMock.mock.calls[0]![1]!.body as string);
+function safeFailure(error: unknown) {
+  expect(error).toBeInstanceOf(Error);
+  const err = error as Error;
+  for (const value of [apiKey, JSON.stringify(apiKey).slice(1, -1)]) {
+    expect(err.message).not.toContain(value);
+    expect(err.stack).not.toContain(value);
+  }
+  expect(err.cause).toBeUndefined();
 }
 
 beforeEach(() => {
@@ -41,137 +40,126 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('DeepSeek Search', () => {
-  it('uses Bearer authentication and API defaults while preserving search operators and results', async () => {
-    fetchMock.mockResolvedValue(Response.json({ results: [result] }));
-    const query = 'DeepSeek site:github.com OR site:huggingface.co lang:zh after:2025 -广告 "API"';
-
-    await expect(run({ query }, { apiKey: ` ${apiKey} ` })).resolves.toEqual({ results: [result] });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith('https://api.deepseek.com/v1/tools/search', expect.objectContaining({
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      signal: expect.any(AbortSignal),
-      redirect: 'error'
-    }));
-    expect(requestBody()).toEqual({ query, count: 10, localization: '', need_content: false });
-    expect(plugin.getSecretSchema().toJSONSchema().properties?.apiKey).toMatchObject({ isSecret: true });
-    const inputSchema = plugin.getToolHandler().inputSchema.toJSONSchema();
-    expect(inputSchema.required).toEqual(['query']);
-    expect(inputSchema.properties?.query).toMatchObject({ maxLength: 128 });
-    expect(inputSchema.properties?.oriQuestion).toMatchObject({ maxLength: 128 });
+describe('Context.dev Search native SDK tool', () => {
+  it('registers a distinct optional tool and bilingual secret API key', () => {
+    expect(plugin.getUserToolManifest().pluginId).toBe('contextSearch');
+    expect(plugin.getUserToolManifest().name.en).toBe('Context.dev Search');
+    expect(plugin.getSecretSchema().toJSONSchema().properties?.apiKey).toMatchObject({
+      isSecret: true, 'x-i18n': { title: { en: 'Context.dev API Key', 'zh-CN': 'Context.dev API 密钥' } }
+    });
+    const schema = plugin.getToolHandler().inputSchema.toJSONSchema();
+    expect(Object.keys(schema.properties ?? {})).toEqual(['query', 'resultCount']);
+    expect(schema.properties?.resultCount).toMatchObject({ minimum: 1, maximum: 100 });
   });
 
-  it.each(['203.0.113.1', '2001:db8::1'])('maps optional parameters, allows 128 Unicode characters, and accepts %s', async (localization) => {
-    const text = '🔍'.repeat(128);
-    const page = { ...result, content: '# DeepSeek\n\nSearch API documentation.' };
-    fetchMock.mockResolvedValue(Response.json({ results: [page] }));
-
-    await expect(run({ query: text, oriQuestion: text, count: 50, needContent: true, localization }))
-      .resolves.toEqual({ results: [page] });
-    expect(requestBody()).toEqual({
-      query: text,
-      ori_question: text,
-      count: 50,
-      need_content: true,
-      localization
+  it('uses the fixed origin, native secret and query-relevant Highlights by default', async () => {
+    fetchMock.mockResolvedValue(Response.json({ results: [hit] }));
+    const query = 'PostgreSQL site:postgresql.org "CREATE INDEX"';
+    await expect(run({ query }, { apiKey: `  ${apiKey}  ` })).resolves.toEqual({
+      results: [{ title: hit.title, url: hit.url, description: hit.description,
+        highlights: ['Relevant passage', 'Second passage'], highlightsStatus: 'SUCCESS' }],
+      partial: false
+    });
+    expect(fetchMock).toHaveBeenCalledWith('https://api.context.dev/v1/web/search', expect.objectContaining({
+      method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      signal: expect.any(AbortSignal), redirect: 'error'
+    }));
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual({
+      query, numResults: 10, highlightsOptions: { enabled: true }
     });
   });
 
-  it('returns an empty result array and omits a null original question', async () => {
+  it.each([1, 100])('maps resultCount=%s to the official result limit', async (resultCount) => {
     fetchMock.mockResolvedValue(Response.json({ results: [] }));
-
-    await expect(run({ query: 'x', count: 1, oriQuestion: null })).resolves.toEqual({ results: [] });
-    expect(requestBody()).toEqual({ query: 'x', count: 1, localization: '', need_content: false });
-  });
-
-  it('preserves nullable site metadata and unknown authority', async () => {
-    const page = { ...result, site_name: null, site_icon: null, date: null, authority: -1 };
-    fetchMock.mockResolvedValue(Response.json({ results: [page] }));
-
-    await expect(run({ query: 'DeepSeek' })).resolves.toEqual({ results: [page] });
+    await expect(run({ query: 'Docs', resultCount })).resolves.toEqual({ results: [], partial: false });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string).numResults).toBe(resultCount);
   });
 
   it.each([
-    ['missing query', {}],
-    ['empty query', { query: '' }],
-    ['blank query', { query: ' \n\t　' }],
-    ['long Unicode query', { query: '🔍'.repeat(129) }],
-    ['count below minimum', { query: 'x', count: 0 }],
-    ['count above maximum', { query: 'x', count: 51 }],
-    ['fractional count', { query: 'x', count: 1.5 }],
-    ['empty original question', { query: 'x', oriQuestion: '' }],
-    ['long original question', { query: 'x', oriQuestion: 'a'.repeat(129) }],
-    ['invalid localization', { query: 'x', localization: 'example.com' }],
-    ['non-boolean content flag', { query: 'x', needContent: 'false' }]
-  ])('rejects %s before sending a request', async (_name, input) => {
-    await expect(run(input)).rejects.toThrow();
+    {}, { query: '' }, { query: '  ' }, { query: 'x'.repeat(501) }, { query: 123 }, { query: { key: apiKey } },
+    { query: 'docs', resultCount: 0 }, { query: 'docs', resultCount: 101 },
+    { query: 'docs', resultCount: 1.5 }, { query: 'docs', resultCount: '3' },
+    { query: 'docs', resultCount: null }
+  ])('rejects malformed input before any request: %j', async (input) => {
+    await expect(run(input)).rejects.toThrow('Invalid Context.dev search input');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([null, {}, { apiKey: ' \n\t' }])('rejects missing or blank credentials (%j) before sending a request', async (secrets) => {
-    await expect(run({ query: 'DeepSeek' }, secrets)).rejects.toThrow();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [400, 'Invalid request'],
-    [401, 'Authentication failed'],
-    [402, 'Insufficient balance'],
-    [408, 'timed out'],
-    [413, 'too large'],
-    [429, 'Rate limit exceeded'],
-    [503, 'service could not complete']
-  ])('reports HTTP %i without leaking the upstream body or retrying', async (status, message) => {
-    fetchMock.mockResolvedValue(Response.json({ error: { message: apiKey } }, { status }));
-
-    const error = await run({ query: 'DeepSeek' }).catch((error: Error) => error);
-    expect(error).toBeInstanceOf(Error);
-    expect(error.message).toContain(`HTTP ${status}`);
-    expect(error.message).toContain(message);
-    expect(error.message).not.toContain(apiKey);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('hides transport error details', async () => {
-    fetchMock.mockRejectedValue(new Error(`Transport failed: Authorization: Bearer ${apiKey}`));
-
-    await expect(run({ query: 'DeepSeek' })).rejects.toThrow('Unable to connect to DeepSeek Search. Please try again later.');
-  });
-
-  it('cancels a hanging request using a 30-second timeout signal', async () => {
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    fetchMock.mockImplementation((_url, options) => new Promise((_resolve, reject) => {
-      options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason));
-    }));
-
-    const pending = expect(run({ query: 'DeepSeek' })).rejects.toThrow('timed out after 30 seconds');
-    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
-    await pending;
-    expect(timeout).toHaveBeenCalledWith(30_000);
-  });
-
-  it('reports a timeout while reading the response body', async () => {
-    const response = Response.json({ results: [] });
-    vi.spyOn(response, 'json').mockRejectedValue(new DOMException('Aborted', 'AbortError'));
-    fetchMock.mockResolvedValue(response);
-
-    await expect(run({ query: 'DeepSeek' })).rejects.toThrow('timed out after 30 seconds');
-  });
-
-  it('rejects non-JSON responses without leaking their content', async () => {
-    fetchMock.mockResolvedValue(new Response(`<html>${apiKey}</html>`));
-
-    await expect(run({ query: 'DeepSeek' })).rejects.toThrow('DeepSeek Search returned invalid JSON. Please try again later.');
-  });
-
-  it.each([null, {}, { results: null }, { results: [{ ...result, summary: 123 }] }])(
-    'rejects malformed success responses (%j)',
-    async (body) => {
-      fetchMock.mockResolvedValue(Response.json(body));
-
-      await expect(run({ query: 'DeepSeek' })).rejects.toThrow('unexpected response format');
+  it.each([undefined, {}, { apiKey: '' }, { apiKey: '   ' }, { apiKey: { private: apiKey } }])(
+    'rejects missing or malformed secrets safely: %j', async (secrets) => {
+      try { await run({ query: 'docs' }, secrets ?? {}); throw new Error('Unexpected success'); }
+      catch (error) { safeFailure(error); expect((error as Error).message).toContain('Context.dev API Key'); }
+      expect(fetchMock).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['TIMEOUT', 'CONTENT_TOO_LARGE', 'WEBSITE_ACCESS_ERROR', 'WEBSITE_BLOCKED', 'WEBSITE_NOT_FOUND', 'ERROR', 'NOT_REQUESTED'])
+  ('keeps descriptions distinct when Highlights status is %s', async (code) => {
+    fetchMock.mockResolvedValue(Response.json({ results: [hit, { ...hit, highlights: { code, highlights: null, message: apiKey } }] }));
+    const output = await run();
+    expect(output.results).toHaveLength(2);
+    expect(output.results[1]).toMatchObject({ description: hit.description, highlights: [], highlightsStatus: code });
+    expect(JSON.stringify(output)).not.toContain(apiKey);
+  });
+
+  it('normalizes an unknown failure code without echoing provider diagnostics', async () => {
+    fetchMock.mockResolvedValue(Response.json({ results: [{ ...hit, highlights: { code: apiKey, highlights: null } }] }));
+    await expect(run()).resolves.toMatchObject({ results: [{ highlightsStatus: 'UNKNOWN', highlights: [], description: hit.description }] });
+  });
+
+  it.each([[], null])('keeps empty successful Highlights distinct from the description: %j', async (highlights) => {
+    fetchMock.mockResolvedValue(Response.json({ results: [{ ...hit, highlights: { code: 'SUCCESS', highlights } }] }));
+    await expect(run()).resolves.toMatchObject({ results: [{ highlights: [], description: hit.description }] });
+  });
+
+  it.each([{ results: [] }, { results: [hit] }])('preserves explicit partial metadata: %j', async ({ results }) => {
+    fetchMock.mockResolvedValue(Response.json({ results, partial: true }));
+    await expect(run()).resolves.toMatchObject({ partial: true });
+  });
+
+  it.each([
+    {}, { results: null }, { results: {} }, { results: [null] }, { results: [], partial: 'true' },
+    { results: [{ ...hit, title: {} }] }, { results: [{ ...hit, url: 'not a URL' }] },
+    { results: [{ ...hit, url: 'file:///etc/passwd' }] },
+    { results: [{ ...hit, url: 'https://user:password@example.com' }] },
+    { results: [{ ...hit, highlights: { code: 'SUCCESS', highlights: [123] } }] }
+  ])('rejects malformed provider data safely: %j', async (data) => {
+    fetchMock.mockResolvedValue(Response.json(data));
+    await expect(run()).rejects.toThrow('Context.dev Search returned an unexpected response format');
+  });
+
+  it.each([400, 401, 402, 403, 408, 413, 429, 500, 503])('keeps HTTP %s while dropping its body and causes', async (status) => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ message: apiKey }), { status }));
+    try { await run(); throw new Error('Unexpected success'); }
+    catch (error) { safeFailure(error); expect((error as Error).message).toContain(`HTTP ${status}`); }
+  });
+
+  it('rejects oversized response bodies without retaining provider content', async () => {
+    fetchMock.mockResolvedValue(new Response('x'.repeat(2 * 1024 * 1024 + 1)));
+    await expect(run()).rejects.toThrow('Context.dev Search response is too large');
+  });
+
+  it('drops malformed JSON diagnostics', async () => {
+    fetchMock.mockResolvedValue(new Response(`not JSON ${apiKey}`));
+    try { await run(); throw new Error('Unexpected success'); }
+    catch (error) { safeFailure(error); expect((error as Error).message).toContain('invalid JSON'); }
+  });
+
+  it('drops arbitrary transport messages and causal credentials', async () => {
+    fetchMock.mockRejectedValue(new Error(JSON.stringify({ Authorization: apiKey }), { cause: new Error(apiKey) }));
+    try { await run(); throw new Error('Unexpected success'); }
+    catch (error) { safeFailure(error); expect((error as Error).message).toContain('Unable to connect'); }
+  });
+
+  it.each(['TimeoutError', 'AbortError'])('normalizes a %s before headers', async (name) => {
+    fetchMock.mockRejectedValue(new DOMException(apiKey, name));
+    await expect(run()).rejects.toThrow('Context.dev Search request timed out');
+  });
+
+  it('keeps the deadline across response-body reading', async () => {
+    fetchMock.mockResolvedValue(new Response(new ReadableStream({
+      start(controller) { controller.error(new DOMException(apiKey, 'TimeoutError')); }
+    })));
+    await expect(run()).rejects.toThrow('Context.dev Search request timed out');
+  });
 });
